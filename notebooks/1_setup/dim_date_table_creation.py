@@ -1,6 +1,6 @@
 # Databricks notebook source
 # MAGIC %md
-# MAGIC import Requiered Libraries
+# MAGIC import Required Libraries
 
 # COMMAND ----------
 
@@ -46,3 +46,8 @@ display(df)
 
 # COMMAND ----------
 
+df.write\
+    .format("delta")\
+    .option("delta.enableChangeDataFeed", "true")\
+    .mode("overwrite")\
+    .saveAsTable("fmcg.gold.dim_date")

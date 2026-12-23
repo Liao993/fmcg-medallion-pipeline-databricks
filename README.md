@@ -6,7 +6,7 @@ When one company buys another, their sales data rarely lines up. This pipeline c
 
 ## The problem
 
-The scenario is a consumer goods company that has acquired a smaller brand, Sports Bar.
+The scenario is a consumer goods company that has acquired a smaller brand, Sports Bar. It uses a [practice dataset from Codebasics](https://codebasics.io/resources/data-engineering-project-using-databricks-free-edition).
 
 | | Parent company | Acquired company |
 | --- | --- | --- |
@@ -52,6 +52,7 @@ The combined data feeds a Databricks sales dashboard:
 ## Decisions worth explaining
 
 - **Recalculate only the months that changed.** Adding a mid-month batch to a monthly total is error-prone. The job finds the months in the new batch, re-sums their daily orders and leaves other months alone.
+- **One daily table for both loads.** The first load and the incremental load write to the same daily orders, so a late correction to an old month is added to everything already sold that month.
 - **Merge instead of append.** Delta `MERGE` on order, date, product and customer means that reprocessing an order updates it rather than counting it twice.
 - **Process only the new batch.** Staging tables hold the current files, so the cleaning work depends on the batch size and not on the full history.
 - **Keep bad customer IDs visible.** Non-numeric IDs become `999999` instead of being dropped, so the sales still count and the problem can be traced.
@@ -70,22 +71,17 @@ images/                       dashboard picture used above
 
 ## Run it
 
-You need a Databricks workspace with Unity Catalog, an S3 bucket, and the course dataset linked below. The parent company's gold tables must already be loaded.
+You need a Databricks workspace with Unity Catalog, an S3 bucket, and the dataset linked above. The parent company's gold tables must already be loaded.
 
-1. Change the S3 path and the `%run` path at the top of each notebook to your own.
+1. Change the S3 path at the top of each notebook to your own.
 2. Run `setup_catalogs.py`, then the date dimension notebook.
 3. Run the three notebooks in `2_dimensional_modeling`.
 4. Run `1_full_load_fact` once, then `2_incremental_load_fact` for each new batch.
 5. Run `denormalized.sql` to create the reporting view.
 
-## Known limitations
+## Testing
 
-- **The two fact notebooks use different daily tables.** The first load writes to `gold.orders` and the incremental load to `gold.sb_fact_orders`. A late correction to a month before December would be summed without its earlier orders. Both should use one table.
-- **Three write steps are missing from the committed notebooks:** the silver orders table in the first load, the date dimension, and the final price merge into the parent. They need adding before a clean run from scratch.
-
-## Credit
-
-The scenario and data come from the [Codebasics Databricks project](https://codebasics.io/resources/data-engineering-project-using-databricks-free-edition).
+The row counts above come from the original Databricks runs. After later fixes to the notebooks, all of them were run on local Spark and Delta Lake with a small sample. It included a late order and a correction for an earlier month, and both reached the right monthly total. That version has not been re-run on Databricks yet.
 
 ---
 
