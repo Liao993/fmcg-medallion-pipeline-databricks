@@ -43,7 +43,11 @@ From the saved notebook outputs:
 
 About 21% of raw rows do not reach the clean table. They are duplicates, rows with no quantity, or rows whose product has no match.
 
-The combined data feeds a [Databricks sales dashboard](notebooks/Sales_BI_Insights) (a PDF without a file extension, so download it to open).
+The combined data feeds a Databricks sales dashboard:
+
+![Sales dashboard](images/sales_dashboard.png)
+
+*Exported from Databricks. The export hides the axis labels. Revenue is in Indian rupees.*
 
 ## Decisions worth explaining
 
@@ -61,6 +65,7 @@ notebooks/
 ├── 3_fact_modeling/          first load, then incremental load
 ├── denormalized.sql          reporting view
 └── Sales_BI_Insights         dashboard export (PDF)
+images/                       dashboard picture used above
 ```
 
 ## Run it
