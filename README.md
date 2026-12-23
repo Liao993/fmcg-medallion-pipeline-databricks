@@ -1,100 +1,87 @@
-# 🏭 FMCG Medallion Pipeline on Databricks
+# FMCG Lakehouse Pipeline on Databricks
 
-![Databricks](https://img.shields.io/badge/Databricks-FF3621.svg?style=for-the-badge&logo=databricks&logoColor=white)
-![Delta Lake](https://img.shields.io/badge/Delta%20Lake-00ADD8.svg?style=for-the-badge&logo=delta&logoColor=white)
-![PySpark](https://img.shields.io/badge/PySpark-E25A1C.svg?style=for-the-badge&logo=apachespark&logoColor=white)
-![AWS S3](https://img.shields.io/badge/AWS%20S3-232F3E.svg?style=for-the-badge&logo=amazons3&logoColor=white)
-![SQL](https://img.shields.io/badge/SQL-003B57?style=for-the-badge&logo=postgresql&logoColor=white)
+When one company buys another, their sales data rarely lines up. This pipeline cleans a newly acquired company's daily order files and merges them into the parent company's monthly sales model, so both can be reported together.
 
-## 📌 Project Overview
-A production-style **Medallion (Bronze/Silver/Gold) lakehouse pipeline** built on Databricks and Delta Lake, simulating a real post-acquisition scenario: consolidating a newly acquired subsidiary's daily sales data into a parent company's monthly FMCG reporting model.
+**Stack:** Databricks · PySpark · Delta Lake · Unity Catalog · Amazon S3 · SQL
 
-**Business Goal:** After an acquisition, leadership needed one consolidated, trustworthy sales report — but the two companies used different product IDs, customer IDs, and reporting grains (daily vs. monthly). This pipeline automates that consolidation so finance and sales ops get accurate monthly numbers without manual reconciliation.
+## The problem
 
----
+The scenario is a consumer goods company that has acquired a smaller brand, Sports Bar.
 
-## 🏗️ Architecture
+| | Parent company | Acquired company |
+| --- | --- | --- |
+| Reporting level | Monthly | Daily order files |
+| Product key | Product code | Its own numeric product ID |
+| Data quality | Already modelled | Mixed date formats, invalid customer IDs, missing quantities, duplicates, misspelled cities |
 
-```text
-Daily CSV files (S3 landing zone)
-        │
-        ▼
-   Bronze  →  raw ingestion, file metadata, audit history
-        │
-        ▼
-   Silver  →  cleaned, deduplicated, IDs mapped to parent product codes
-        │
-        ▼
-Gold (Child)   →  daily subsidiary fact table
-        │
-        ▼
-Gold (Parent)  →  monthly consolidated fact table (Delta MERGE, month-aware recalculation)
-        │
-        ▼
-BI View  →  fmcg.gold.vw_fact_orders_enriched (joined with date/customer/product/price dims)
+## How it works
+
+```mermaid
+flowchart LR
+    A[Daily CSVs in S3] --> B[Bronze<br/>raw rows + file metadata]
+    B --> C[Silver<br/>cleaned, product codes added]
+    C --> D[Gold: acquired company<br/>daily orders]
+    D --> E[Gold: parent company<br/>monthly sales]
+    E --> F[Reporting view and dashboard]
 ```
 
-![Star Schema](./star_schema.png)
+- **Bronze** keeps every raw row with its file name, size and load time.
+- **Silver** parses four date formats, removes duplicates and rows with no quantity, and matches products.
+- **Gold** holds the daily orders, then rolls them up to months and merges them into the parent table.
 
----
+Customer, product and price data go through the same three layers.
 
-## 📊 Data Modeling
+## Results
 
-| Layer | Table | Grain | Purpose |
-|---|---|---|---|
-| Bronze | `fmcg.bronze.orders` | Raw row | Append-only raw history |
-| Silver | `fmcg.silver.orders` | Clean daily order | Deduplicated, standardized, IDs resolved |
-| Gold (Child) | `fmcg.gold.sb_fact_orders` | Daily | Subsidiary sales fact |
-| Gold (Parent) | `fmcg.gold.fact_orders` | Monthly | Consolidated parent-company fact |
-| Gold View | `vw_fact_orders_enriched` | Monthly | BI-ready star schema view |
+From the saved notebook outputs:
 
----
+| | First load (Jul to Nov 2025) | Incremental load (Dec 2025) |
+| --- | ---: | ---: |
+| Raw rows read | 51,810 | 9,967 |
+| Clean daily orders | 40,811 | 7,834 |
+| Monthly rows merged into parent | 3,060 | 612 |
 
-## ⚙️ Key Engineering Decisions
+About 21% of raw rows do not reach the clean table. They are duplicates, rows with no quantity, or rows whose product has no match.
 
-- **Delta MERGE upserts** — Silver and Gold writes use `MERGE` instead of blind appends, making the pipeline idempotent and safe to rerun on duplicate files or late corrections.
-- **Staging tables for incremental isolation** — each layer writes the current batch to a staging table so incremental runs only touch new data, not full history.
-- **Month-aware recalculation** — the subsidiary sends daily data, but the parent reports monthly. Each incremental run detects which calendar months were touched and re-aggregates only those months, avoiding a full historical refresh.
-- **Data quality handling** — multiple date formats (including weekday-prefixed strings), invalid/non-numeric customer IDs, missing quantities, and duplicate rows are all resolved in Silver rather than silently dropped where possible (invalid IDs are mapped to a visible sentinel value instead of discarded).
-- **Change Data Feed enabled** on all Delta tables for future incremental/streaming consumers.
+The combined data feeds a [Databricks sales dashboard](notebooks/Sales_BI_Insights) (a PDF without a file extension, so download it to open).
 
----
+## Decisions worth explaining
 
-## 📈 Results
+- **Recalculate only the months that changed.** Adding a mid-month batch to a monthly total is error-prone. The job finds the months in the new batch, re-sums their daily orders and leaves other months alone.
+- **Merge instead of append.** Delta `MERGE` on order, date, product and customer means that reprocessing an order updates it rather than counting it twice.
+- **Process only the new batch.** Staging tables hold the current files, so the cleaning work depends on the batch size and not on the full history.
+- **Keep bad customer IDs visible.** Non-numeric IDs become `999999` instead of being dropped, so the sales still count and the problem can be traced.
 
-| Metric | Full Load | Incremental Load |
-|---|---:|---:|
-| Raw rows ingested | 51,810 | 9,967 |
-| Rows after cleaning | ~40,811 | 7,834 |
-| Monthly periods affected | Jul–Nov 2025 (3,060 rows) | Dec 2025 only |
-| Full history reprocessed? | N/A | No |
-
----
-
-## 🗂️ Repository Structure
+## Repository layout
 
 ```text
-.
-├── README.md
-├── notebooks
-│   ├── 1_setup                  # catalog, schema, date dimension setup
-│   ├── 2_dimensional_modeling   # customers, products, pricing dims
-│   ├── 3_fact_modeling          # full load + incremental fact pipeline
-│   └── denormalized.sql         # BI-ready gold view
+notebooks/
+├── 1_setup/                  catalog, schemas, shared names, date dimension
+├── 2_dimensional_modeling/   customers, products, prices
+├── 3_fact_modeling/          first load, then incremental load
+├── denormalized.sql          reporting view
+└── Sales_BI_Insights         dashboard export (PDF)
 ```
 
+## Run it
+
+You need a Databricks workspace with Unity Catalog, an S3 bucket, and the course dataset linked below. The parent company's gold tables must already be loaded.
+
+1. Change the S3 path and the `%run` path at the top of each notebook to your own.
+2. Run `setup_catalogs.py`, then the date dimension notebook.
+3. Run the three notebooks in `2_dimensional_modeling`.
+4. Run `1_full_load_fact` once, then `2_incremental_load_fact` for each new batch.
+5. Run `denormalized.sql` to create the reporting view.
+
+## Known limitations
+
+- **The two fact notebooks use different daily tables.** The first load writes to `gold.orders` and the incremental load to `gold.sb_fact_orders`. A late correction to a month before December would be summed without its earlier orders. Both should use one table.
+- **Three write steps are missing from the committed notebooks:** the silver orders table in the first load, the date dimension, and the final price merge into the parent. They need adding before a clean run from scratch.
+
+## Credit
+
+The scenario and data come from the [Codebasics Databricks project](https://codebasics.io/resources/data-engineering-project-using-databricks-free-edition).
+
 ---
 
-## 🚀 How to Run
-
-1. **Setup:** run `notebooks/1_setup/setup_catalogs.py` and `dim_date_table_creation.py`
-2. **Dimensions:** run the three notebooks in `2_dimensional_modeling/`
-3. **Facts:** run `1_full_load_fact.ipynb` once, then `2_incremental_load_fact.ipynb` for each new batch
-
-Requires a Databricks workspace with Unity Catalog enabled and an S3-style landing zone for source CSVs.
-
----
-
-## 💡 What This Demonstrates
-
-End-to-end data engineering ownership: medallion architecture, Delta Lake upserts, dimensional modeling, incremental/idempotent batch processing, data quality remediation, and BI-ready delivery — the kind of pipeline needed to support finance, sales ops, and executive reporting after a real-world business event like an acquisition.
+Built by **Henry Liao**, data and analytics engineer. More projects on my [GitHub profile](https://github.com/Liao993), and I write about data and AI engineering on [Medium](https://medium.com/@lhungen).
